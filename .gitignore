@@ -1,0 +1,11 @@
+# Ignore all PDF files
+*.pdf
+
+# Ignore heavy bulk data and compressed builds
+**/vanga_bulk/
+*.tar
+*.zip
+*.parquet
+
+*.json
+**/build/
