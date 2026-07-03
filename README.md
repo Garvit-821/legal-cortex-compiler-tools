@@ -1,4 +1,4 @@
-# ⚖️ Legal-Cortex Bundles Embedding, Vectorization and Chunking.
+# ⚖️ Legal-Cortex Bundles: Pre-Vectorization, Chunking & Ingestion Pipelines
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Status: Active](https://img.shields.io/badge/Status-Active-brightgreen.svg)]()
@@ -17,15 +17,15 @@ Built to extend the knowledge base of the [Legal-Cortex Workstation](https://git
   - [Pipeline 1: Single Large PDF Ingestion](#pipeline-1-single-large-pdf-ingestion)
   - [Pipeline 2: High-Volume S3 Judgment Pipeline](#pipeline-2-high-volume-s3-judgment-pipeline)
 - [Pipeline Deep-Dives](#-pipeline-deep-dives)
-  - [Pipeline 1: Adaptive Sliding Window & Page-Line Mapping](#pipeline-1-adaptive-sliding-window--page-line-mapping)
-  - [Pipeline 2: Memory-Safe Streaming & Retry-Backoff Compiler](#pipeline-2-memory-safe-streaming--retry-backoff-compiler)
+  - [Pipeline 1: Page-Line Offset & Adaptive Sliding Window](#pipeline-1-page-line-offset--adaptive-sliding-window)
+  - [Pipeline 2: High-Volume S3 Pipeline & Memory-Safe Cache Compilation](#pipeline-2-high-volume-s3-pipeline--memory-safe-cache-compilation)
 - [Manifest & Vector Schemas](#-manifest--vector-schemas)
 - [Getting Started](#-getting-started)
   - [Prerequisites](#prerequisites)
-  - [Running Pipeline 1 (Constitution Baseline)](#running-pipeline-1-constitution-baseline)
+  - [Running Pipeline 1 (Constitution of India)](#running-pipeline-1-constitution-of-india)
   - [Running Pipeline 2 (SC Criminal Judgments)](#running-pipeline-2-sc-criminal-judgments)
   - [Validating Bundle Ingestion](#validating-bundle-ingestion)
-- [Performance & Design Trade-offs](#-performance--design-trade-offs)
+- [Performance & Design Comparison](#-performance--design-comparison)
 - [Data Sanitization & Compliance](#-data-sanitization--compliance)
 - [License](#-license)
 
@@ -44,27 +44,28 @@ On-device AI agents run into computational bottlenecks when indexing large colle
 
 ## 📂 Repository Structure
 
-The repository organizes pipelines into standalone directory structures:
+This repository provides standalone scripts and tools for preprocessing and compiler workflows:
 
 ```
-Legal-Cortex-Bundles/
-├── README.md                              # Main repository documentation (this file)
-├── Bundle-1 ConstOfIndia/                 # Single Large PDF Pipeline (Constitution of India)
+Legal-Cortex-Bundles-compilertools/
+├── README.md                                   # Main repository documentation (this file)
+│
+├── For Single Large PDF/                       # Pipeline 1: Single Document Compiler
 │   └── Local-Cortex-Bundles/
 │       ├── Data/
-│       │   └── Constitution Of India.pdf  # Target raw document (426 pages)
+│       │   └── Constitution Of India.pdf       # Target raw document (426 pages)
 │       ├── scripts/
-│       │   ├── compile_bundle.py          # Adaptive chunking and single PDF compiler
-│       │   └── test_ingest.py             # Mock ingestion test framework for workstation
-│       └── Readme.md                      # Bundle-1 specific overview
+│       │   ├── compile_bundle.py               # Adaptive chunking and single PDF compiler
+│       │   └── test_ingest.py                  # Mock ingestion test framework for workstation
+│       └── requirements.txt                    # Single-bundle dependencies
 │
-└── Bundle-2 Supreme Court (1990–2000)/    # High-Volume Pipeline (298 Criminal Cases)
+└── For Multiple Documents (PDFs)/              # Pipeline 2: High-Volume S3 Dataset Compiler
     └── Data/
-        ├── fetch_data.py                  # Public AWS S3 unsigned downloader
-        ├── filter_and_extract.py          # Parquet keyword filter & TAR extractor
+        ├── fetch_data.py                       # Public AWS S3 unsigned downloader
+        ├── filter_and_extract.py               # Parquet keyword filter & TAR extractor
         ├── scripts/
-        │   └── compile_large_bundle.py    # Memory-safe streaming batch compiler
-        └── raw_judgments/                 # Extracted matching judgments (intermediate)
+        │   └── compile_large_bundle.py         # Memory-safe streaming batch compiler
+        └── raw_judgments/                      # Extracted matching judgments (intermediate)
 ```
 
 ---
@@ -109,55 +110,50 @@ graph TD
 
 ## 🛠️ Pipeline Deep-Dives
 
-### Pipeline 1: Adaptive Sliding Window & Page-Line Mapping
-Managed by `compile_bundle.py`, this pipeline processes the **Constitution of India (426 pages)**.
+### Pipeline 1: Page-Line Offset & Adaptive Sliding Window
+Managed by `compile_bundle.py`, this pipeline compiles a single long-form, highly structured document.
 
-1. **Ollama Status Verification**: Validates connection to local port `11434` and verifies `nomic-embed-text` is loaded.
-2. **Page-by-Page Offset Mapping**: Extracts text page-by-page. For each page, it registers the cumulative start and end character indices in `aggregated_text`:
-   ```python
-   page_offsets.append({
-       "page_num": page_num,
-       "start": start_offset,
-       "end": end_offset
-   })
-   ```
-3. **Adaptive Sliding Window Chunker**:
-   - **Chunk Boundary Snapping**: Using a target `chunk_size` of 1200 characters, the window's end is snapped backward (up to 150 characters) to avoid splitting semantic sentences or paragraphs. It checks for `\n\n`, `\n`, `. `, `? `, or `! `.
-   - **Physical Page Resolution**: Intersects the chunk character offsets `[start, end]` with the page offset map. If a chunk spans multiple pages, it assigns citations like `"Pages 12-13"`.
-   - **Line Number Tracking**: Computes the exact starting and ending line within the document by counting newline `\n` frequencies up to the character offsets.
-   - **Start Boundary Snapping**: Overlaps by 250 characters, then snaps the next window's start position forward (up to 100 characters) to start cleanly at a paragraph, newline, or word boundary.
+#### 1. Page-by-Page Offset Mapping
+To map text chunks back to their exact physical pages, the script extracts text page-by-page. For each page, it registers the cumulative start and end character offsets in the aggregated document text:
+```python
+page_offsets.append({
+    "page_num": page_num,
+    "start": start_offset,
+    "end": end_offset
+})
+```
+
+#### 2. Adaptive Sliding Window Chunking
+Instead of arbitrary splits that break sentences mid-word, the chunker uses an adaptive sliding window (target size: `1200` characters, overlap: `250` characters):
+* **End Boundary Snapping:** The window's tentative end is snapped backward (searching up to 150 characters) to split at a clean boundary. It prioritizes `\n\n` (paragraphs), `\n` (lines), and sentence endings (`. `, `? `, `! `).
+* **Start Boundary Snapping:** To prevent next chunks from starting with partial words or truncated sentence fragments, the next window start (calculated as `end - overlap`) snaps forward (up to 100 characters) to a clean boundary (`\n\n`, `\n`, ` `).
+* **Physical Page Resolution:** Character offsets `[start, end]` are cross-referenced with the page offset map. If a chunk overlaps multiple pages, the compiler generates formatted citations (e.g., `"Pages 12-13"`).
+* **Line Number Calculation:** The script counts the frequency of newline characters (`\n`) from the beginning of the document up to the chunk's start and end offsets to compute the exact start and end line numbers.
+
+#### 3. Pre-Vectorization
+For each chunk, the script requests a 768-dimension embedding vector from Ollama (`nomic-embed-text`) running locally on port `11434`. It queries the primary `/api/embeddings` endpoint and falls back to `/api/embed` if necessary.
 
 ---
 
-### Pipeline 2: Memory-Safe Streaming & Retry-Backoff Compiler
+### Pipeline 2: High-Volume S3 Pipeline & Memory-Safe Cache Compilation
 Built to download, filter, and vectorize **298 landmark Supreme Court criminal judgments** from 1990 to 2000.
 
-#### Step 1: AWS S3 Public Downloader (`fetch_data.py`)
-- Sets up an unsigned boto3 client to communicate with the public S3 bucket `indian-supreme-court-judgments`.
-- Downloads Parquet metadata and raw English text TAR archives in 1MB memory-safe chunks for each year.
+#### 1. AWS S3 Public Downloader (`fetch_data.py`)
+Sets up a `boto3` client with `UNSIGNED` signature config to communicate anonymously with the public S3 bucket `indian-supreme-court-judgments`. It streams metadata Parquet sheets and raw text TAR archives for the target years (1990–2000) using 1MB chunks to ensure memory safety.
 
-#### Step 2: Thematic Keyword Filter (`filter_and_extract.py`)
-- Uses Pandas to scan parquet metadata files.
-- Filters entries by searching for criminal jurisprudence keyword anchors:
-  ```python
-  CRIMINAL_KEYWORDS = [
-      "custodial", "torture", "illegal detention", "handcuffing",
-      "bail", "anticipatory bail", "438", "439", "437",
-      "quash", "quashing", "482", "bhajan lal", "frivolous fir"
-  ]
-  ```
-- Normalizes S3 paths and filenames to extract matching judgments from the local TAR files, saving them to the unified `./raw_judgments` directory.
+#### 2. Thematic Ingestion Filter (`filter_and_extract.py`)
+Scans the Parquet sheets via Pandas to locate judgments matching specific criminal law keyword anchors (e.g., *custodial*, *torture*, *illegal detention*, *bail*, *quashing*, *482*, *Bhajan Lal*). It matches normalized S3 paths and extracts only matching judgments from the local TAR archives, streaming them into a unified `./raw_judgments` directory.
 
-#### Step 3: Stream-Based Bundle Builder (`compile_large_bundle.py`)
-Processing 298 case files generates thousands of chunks. Keeping all chunks, metadata, and 768-dimensional float arrays in memory risks running out of RAM (OOM errors).
-- **Incremental Cache Writing**: As the compiler processes each judgment, it calls Ollama and immediately writes the generated chunks to temporary JSON Lines files:
+#### 3. Memory-Safe Incremental Compiling (`compile_large_bundle.py`)
+Processing hundreds of court cases creates thousands of chunks. Keeping all chunks, metadata, and 768-dimensional float arrays in RAM risks running out of memory (OOM errors). The compiler bypasses this with two key patterns:
+* **Incremental Cache Writing:** As the compiler iterates through PDFs, it segments text (using a sliding window of `650` characters, `120` character overlap, and 50-character boundary snapping) and requests embeddings. It immediately flushes results to temporary JSON Lines files:
   ```python
   # Save vector arrays to temp_vectors.jsonl
   f_vec.write(json.dumps({"vector_id": vector_id, "vector": vector}) + "\n")
   # Save metadata to temp_manifest.jsonl
   f_man.write(json.dumps(chunk_entry) + "\n")
   ```
-- **Robust Ollama Retry Logic**: To handle transient errors or rate limits, the Ollama request is wrapped in a 5-attempt retry loop with exponential backoff:
+* **Ollama Retry-Backoff Loop:** To survive transient local Ollama server crashes or request rate-limits, requests are wrapped in a 5-attempt retry loop with exponential backoff:
   ```python
   for attempt in range(retries):
       try:
@@ -167,7 +163,7 @@ Processing 298 case files generates thousands of chunks. Keeping all chunks, met
       except Exception as e:
           time.sleep(backoff)
   ```
-- **Sequential Stream Compilation**: Rather than loading the JSON lines back into memory, the script streams them line-by-line directly into the final `manifest.json` and `vectors.json` using formatted string templates.
+* **Sequential Stream Assembly:** Once all files are vectorized, the compiler streams the temporary JSONL caches line-by-line to build the final `manifest.json` and `vectors.json` files. This avoids loading any large arrays back into RAM.
 
 ---
 
@@ -175,7 +171,7 @@ Processing 298 case files generates thousands of chunks. Keeping all chunks, met
 
 A compiled bundle ZIP contains two core files: `manifest.json` and `vectors.json`.
 
-### `manifest.json` Format
+### `manifest.json` Schema
 ```json
 {
   "bundle_id": "sc-criminal-1990",
@@ -196,7 +192,7 @@ A compiled bundle ZIP contains two core files: `manifest.json` and `vectors.json
 }
 ```
 
-### `vectors.json` Format
+### `vectors.json` Schema
 ```json
 {
   "vec_sc-criminal-1990_000001": [
@@ -213,71 +209,67 @@ A compiled bundle ZIP contains two core files: `manifest.json` and `vectors.json
 ## 🚀 Getting Started
 
 ### Prerequisites
-
-1. **Install Ollama & Get Model**:
-   Install Ollama on your system and download the embedding model:
+1. **Ollama Setup:** Install Ollama and pull the embedding model:
    ```bash
    ollama pull nomic-embed-text
    ```
-
-2. **Python Dependencies**:
-   Install the required libraries:
+2. **Python Dependencies:** Install the required libraries:
    ```bash
    pip3 install pypdf requests pandas pyarrow boto3 botocore
    ```
 
 ---
 
-### Running Pipeline 1 (Constitution Baseline)
-
-1. Ensure the source PDF is present: `Bundle-1 ConstOfIndia/Local-Cortex-Bundles/Data/Constitution Of India.pdf`
-2. Run the compiler:
+### Running Pipeline 1 (Constitution of India)
+1. **Navigate** to the bundle directory:
    ```bash
-   cd "Bundle-1 ConstOfIndia/Local-Cortex-Bundles"
+   cd "For Single Large PDF/Local-Cortex-Bundles"
+   ```
+2. **Compile the Bundle:** Extracts, chunks, and vectorizes the Constitution PDF:
+   ```bash
    python3 scripts/compile_bundle.py
    ```
-3. Find the compiled ZIP package at `build/coi-baseline.zip`.
+3. **Output:** The compiled ZIP is located at `build/coi-baseline.zip`.
 
 ---
 
 ### Running Pipeline 2 (SC Criminal Judgments)
-
-1. Navigate to the Bundle 2 directory:
+1. **Navigate** to the bundle directory:
    ```bash
-   cd "Bundle-2 Supreme Court (1990–2000)/Data"
+   cd "For Multiple Documents (PDFs)/Data"
    ```
-2. **Download Datasets**:
-   Downloads parquet sheets and raw TAR files for years 1990-2000 from public S3 storage:
+2. **Download Dataset:** Downloads Parquet metadata and raw English text TAR files for years 1990–2000 from public S3:
    ```bash
    python3 fetch_data.py
    ```
-3. **Filter and Extract**:
-   Applies key jurisprudence filters to parquet sheets and extracts matched case files to `./raw_judgments`:
+3. **Filter and Extract:** Scans metadata parquet sheets for thematic keywords and extracts matching files into `./raw_judgments`:
    ```bash
    python3 filter_and_extract.py
    ```
-4. **Compile and Pre-Vectorize**:
-   Pre-vectorizes chunks with retry logic and stream-writes the final zip bundle:
+4. **Compile and Pre-Vectorize:** Runs the incremental compiler with Ollama retry-backoff:
    ```bash
    python3 scripts/compile_large_bundle.py
    ```
-   *(Optional: Pass `--limit <N>` to run a test compile on a subset of files)*
-5. Find the compiled ZIP package at `build/sc-criminal-1990.zip`.
+   *Tip: Use `--limit <number>` to perform a trial run on a subset of files (e.g. `python3 scripts/compile_large_bundle.py --limit 10`).*
+5. **Output:** The compiled ZIP is located at `build/sc-criminal-1990.zip`.
 
 ---
 
 ### Validating Bundle Ingestion
-
-Use the provided integration testing script to verify how a bundle is consumed by the workstation's database engine:
-```bash
-cd "Bundle-1 ConstOfIndia/Local-Cortex-Bundles"
-python3 scripts/test_ingest.py
-```
-This runs the ingestion checks (marching through chunk parsing, dimension assertion, metadata fields, text snippet validation) on the built packages.
+Verify how a compiled bundle is consumed by the workstation database engine:
+1. Navigate to the verification workspace:
+   ```bash
+   cd "For Single Large PDF/Local-Cortex-Bundles"
+   ```
+2. Run the mock integration test script:
+   ```bash
+   python3 scripts/test_ingest.py
+   ```
+This script acts as a test harness, checking chunk parsing, dimensionality assertions (768 dimensions), metadata integrity, citation mappings, and baseline query matching.
 
 ---
 
-## 📊 Performance & Design Trade-offs
+## 📊 Performance & Design Comparison
 
 | Engineering Metric | Pipeline 1 (Single Long PDF) | Pipeline 2 (High-Volume S3 Dataset) |
 | :--- | :--- | :--- |
@@ -285,7 +277,8 @@ This runs the ingestion checks (marching through chunk parsing, dimension assert
 | **Target Document Count** | 1 PDF (~426 pages) | 298 judgments (filtered from thousands) |
 | **Memory Strategy** | In-memory dict structures | Incremental JSONL stream-writing cache |
 | **Chunking Focus** | Page & line offset indexing | Keyword filtering & context matching |
-| **Ollama Resilience** | Standard request | 5x retry loop with exponential backoff |
+| **Chunk Size & Overlap** | 1200 / 250 characters | 650 / 120 characters |
+| **Ollama Resilience** | Standard request with fallback | 5x retry loop with exponential backoff & fallback |
 | **Output Package Size** | ~6.5 MB | ~45 MB |
 | **Primary Limitation** | Not suitable for bulk file directories | Processing runtime depends on local Ollama speed |
 
@@ -294,9 +287,9 @@ This runs the ingestion checks (marching through chunk parsing, dimension assert
 ## 🛡️ Data Sanitization & Compliance
 
 To comply with the **Digital Personal Data Protection (DPDP) Act, 2023** and secure advocate-client confidentiality:
-- Lower court datasets must be passed through a local Named Entity Recognition (NER) model to anonymize telephone numbers, bank identifiers, and physical addresses prior to vectorization.
-- In compliance with **Section 228A of the IPC** (and its BNSS equivalent), case files involving sensitive identifiers are excluded or redacted.
-- This repository is designed for educational research and professional legal research assistance under fair-use standards.
+* Lower court datasets must be passed through a local Named Entity Recognition (NER) model to anonymize telephone numbers, bank identifiers, and physical addresses prior to vectorization.
+* In compliance with **Section 228A of the IPC** (and its BNSS equivalent), case files involving sensitive identifiers are excluded or redacted.
+* This repository is designed for educational research and professional legal research assistance under fair-use standards.
 
 ---
 
