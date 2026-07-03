@@ -292,6 +292,9 @@ To comply with the **Digital Personal Data Protection (DPDP) Act, 2023** and sec
 * This repository is designed for educational research and professional legal research assistance under fair-use standards.
 
 ---
+## Contributors
+- **[RUDRA-PRATAP-SINGH01](https://github.com/RUDRA-PRATAP-SINGH01)** 
+---
 
 ## ⚖️ License
 
