@@ -1,4 +1,4 @@
-# ⚖️ Legal-Cortex Bundles: Pre-Vectorization, Chunking & Ingestion Pipelines
+# ⚖️ Legal-Cortex Bundles: Compiler Tools: Pre-Vectorization, Chunking & Ingestion Pipelines
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Status: Active](https://img.shields.io/badge/Status-Active-brightgreen.svg)]()
